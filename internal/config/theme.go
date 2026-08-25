@@ -218,7 +218,15 @@ type (
 		OfflineStyle StyleWrapper `toml:"offline_style"`
 	}
 
+	AuthorBoxTheme struct {
+		Enabled       bool             `toml:"enabled"`
+		RightAlignOwn bool             `toml:"right_align_own"`
+		Set           BorderSetWrapper `toml:"set"`
+		Style         StyleWrapper     `toml:"style"`
+	}
+
 	MessagesListTheme struct {
+		Gap                uint         `toml:"gap"`
 		ReplyIndicator     string       `toml:"reply_indicator"`
 		ForwardedIndicator string       `toml:"forwarded_indicator"`
 		AuthorStyle        StyleWrapper `toml:"author_style"`
@@ -232,7 +240,8 @@ type (
 		MessageStyle         StyleWrapper `toml:"message_style"`
 		SelectedMessageStyle StyleWrapper `toml:"selected_message_style"`
 
-		Embeds MessagesListEmbedsTheme `toml:"embeds"`
+		AuthorBox AuthorBoxTheme          `toml:"author_box"`
+		Embeds    MessagesListEmbedsTheme `toml:"embeds"`
 	}
 
 	MessagesListEmbedsTheme struct {

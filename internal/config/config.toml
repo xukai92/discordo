@@ -229,6 +229,8 @@ track_style = { attributes = "dim" }
 thumb_style = {}
 
 [theme.messages_list]
+# Blank lines inserted between messages (and date separators). 0 = no spacing.
+gap = 0
 reply_indicator = ">"
 forwarded_indicator = "<"
 
@@ -240,6 +242,24 @@ reaction_style = { attributes = "dim" }
 own_reaction_style = { attributes = "bold" }
 message_style = {}
 selected_message_style = { attributes = "reverse" }
+
+# Draw the author name in a box, with the timestamp beneath it, and the message
+# body laid out in a column to the right:
+#   ╭─────╮
+#   │ kai │ hello
+#   ╰─────╯
+#   11:02PM
+[theme.messages_list.author_box]
+enabled = false
+# Mirror your own messages to the right edge, chat-bubble style:
+#             hello ╭─────╮
+#                   │ kai │
+#                   ╰─────╯
+#                   11:02PM
+right_align_own = false
+# `"hidden"`, `"plain"`, `"round"`, `"thick"`, or `"double"`.
+set = "round"
+style = { attributes = "dim" }
 
 [theme.messages_list.embeds]
 provider_style = { attributes = ["dim", "italic"] }

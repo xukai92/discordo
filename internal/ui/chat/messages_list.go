@@ -84,6 +84,7 @@ func newMessagesList(cfg *config.Config, chat *Model) *messagesList {
 	ml.SetTitle("Messages")
 	ml.SetBuilder(ml.buildItem)
 	ml.SetTrackEnd(true)
+	ml.SetGap(int(cfg.Theme.MessagesList.Gap))
 	ml.SetSelectedStyle(cfg.Theme.MessagesList.SelectedMessageStyle.Style)
 	ml.SetKeybinds(list.Keybinds{
 		ScrollUp:     cfg.Keybinds.MessagesList.ScrollUp.Keybind,
@@ -305,6 +306,146 @@ func (ml *messagesList) nearestMessageRowIndex(rowIndex int) int {
 }
 
 func (ml *messagesList) writeMessage(builder *tview.LineBuilder, message discord.Message, baseStyle tcell.Style) {
+	if ml.cfg.Theme.MessagesList.AuthorBox.Enabled {
+		ml.writeBoxedMessage(builder, message, baseStyle)
+		return
+	}
+
+	ml.writeMessageBody(builder, message, baseStyle)
+}
+
+// writeBoxedMessage renders the author name in a box and the timestamp beneath
+// it, forming a left gutter that the message body is laid out against:
+//
+//	╭─────╮
+//	│ kai │ first body line
+//	╰─────╯ second body line
+//	11:02PM third body line
+//	        fourth body line
+func (ml *messagesList) writeBoxedMessage(builder *tview.LineBuilder, message discord.Message, baseStyle tcell.Style) {
+	body := tview.NewLineBuilder()
+	ml.writeMessageBody(body, message, baseStyle)
+
+	gutter := ml.authorGutter(message, baseStyle)
+	gutterWidth := 0
+	for _, line := range gutter {
+		gutterWidth = max(gutterWidth, lineWidth(line))
+	}
+	// One blank column separates the gutter from the body.
+	indent := gutterWidth + 1
+
+	// Wrap against the current list viewport so the body keeps its column even
+	// when a line is longer than the space left of the gutter.
+	_, _, innerWidth, _ := ml.InnerRect()
+	bodyLines := body.Finish()
+	// Before the first layout the width is unknown; leave wrapping to the text
+	// view rather than collapsing the body into a one-column strip.
+	if wrapWidth := innerWidth - indent; wrapWidth > 0 {
+		wrapped := make([]tview.Line, 0, len(bodyLines))
+		for _, line := range bodyLines {
+			wrapped = append(wrapped, wrapStyledLineWords(line, wrapWidth)...)
+		}
+		bodyLines = wrapped
+	}
+
+	// The body starts alongside the name row, not the top border.
+	const bodyOffset = 1
+
+	// Own messages mirror to the right edge, so the block reads as "mine" at a
+	// glance. Needs a known width; before the first layout it stays left.
+	gutterLeft, bodyLeft := 0, indent
+	if ml.cfg.Theme.MessagesList.AuthorBox.RightAlignOwn && innerWidth > 0 && ml.chat.isMe(message.Author.ID) {
+		bodyWidth := 0
+		for _, line := range bodyLines {
+			bodyWidth = max(bodyWidth, lineWidth(line))
+		}
+
+		gutterLeft = max(innerWidth-gutterWidth, 0)
+		// The body block keeps a straight left edge rather than going ragged,
+		// so it stays readable while sitting flush against the gutter.
+		bodyLeft = max(gutterLeft-1-bodyWidth, 0)
+	}
+
+	builder.AppendLines(composeBoxedLines(gutter, bodyLines, gutterLeft, bodyLeft, bodyOffset, baseStyle))
+}
+
+// composeBoxedLines lays the gutter and the body out as two columns, each
+// starting at its own left edge. bodyOffset shifts the body down so it begins
+// on the name row rather than the top border.
+func composeBoxedLines(gutter, bodyLines []tview.Line, gutterLeft, bodyLeft, bodyOffset int, baseStyle tcell.Style) []tview.Line {
+	rows := max(len(gutter), len(bodyLines)+bodyOffset)
+	lines := make([]tview.Line, 0, rows)
+	for i := range rows {
+		var line tview.Line
+		col := 0
+		write := func(at int, piece tview.Line) {
+			if len(piece) == 0 {
+				return
+			}
+			if at > col {
+				line = append(line, tview.NewSegment(strings.Repeat(" ", at-col), baseStyle))
+				col = at
+			}
+			line = append(line, piece...)
+			col += lineWidth(piece)
+		}
+
+		var gutterLine, bodyLine tview.Line
+		if i < len(gutter) {
+			gutterLine = gutter[i]
+		}
+		if body := i - bodyOffset; body >= 0 && body < len(bodyLines) {
+			bodyLine = bodyLines[body]
+		}
+
+		// Emit in column order, since either side may come first.
+		if gutterLeft <= bodyLeft {
+			write(gutterLeft, gutterLine)
+			write(bodyLeft, bodyLine)
+		} else {
+			write(bodyLeft, bodyLine)
+			write(gutterLeft, gutterLine)
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// authorGutter builds the boxed author name followed by the timestamp.
+func (ml *messagesList) authorGutter(message discord.Message, baseStyle tcell.Style) []tview.Line {
+	theme := ml.cfg.Theme.MessagesList.AuthorBox
+	set := theme.Set.BorderSet
+	borderStyle := tview.MergeStyle(baseStyle, theme.Style.Style)
+
+	name, nameStyle := ml.authorNameStyle(message, baseStyle)
+	label := " " + name + " "
+	labelWidth := uniseg.StringWidth(label)
+
+	lines := []tview.Line{
+		tview.NewLine(tview.NewSegment(set.TopLeft+strings.Repeat(set.Top, labelWidth)+set.TopRight, borderStyle)),
+		tview.NewLine(
+			tview.NewSegment(set.Left, borderStyle),
+			tview.NewSegment(label, nameStyle),
+			tview.NewSegment(set.Right, borderStyle),
+		),
+		tview.NewLine(tview.NewSegment(set.BottomLeft+strings.Repeat(set.Bottom, labelWidth)+set.BottomRight, borderStyle)),
+	}
+
+	if ml.cfg.Timestamps.Enabled {
+		lines = append(lines, tview.NewLine(tview.NewSegment(ml.formatTimestamp(message.Timestamp), baseStyle.Dim(true))))
+	}
+	return lines
+}
+
+func lineWidth(line tview.Line) int {
+	width := 0
+	for _, segment := range line {
+		width += uniseg.StringWidth(segment.Text)
+	}
+	return width
+}
+
+func (ml *messagesList) writeMessageBody(builder *tview.LineBuilder, message discord.Message, baseStyle tcell.Style) {
 	if ml.cfg.HideBlockedUsers {
 		isBlocked := ml.chat.state.UserIsBlocked(message.Author.ID)
 		if isBlocked {
@@ -321,16 +462,14 @@ func (ml *messagesList) writeMessage(builder *tview.LineBuilder, message discord
 			ml.drawDefaultMessage(builder, message, baseStyle)
 		}
 	case discord.GuildMemberJoinMessage:
-		ml.drawTimestamps(builder, message.Timestamp, baseStyle)
-		ml.drawAuthor(builder, message, baseStyle)
+		ml.drawHeader(builder, message, baseStyle, false)
 		builder.Write("joined the server.", baseStyle)
 	case discord.InlinedReplyMessage:
 		ml.drawReplyMessage(builder, message, baseStyle)
 	case discord.ChannelPinnedMessage:
 		ml.drawPinnedMessage(builder, message, baseStyle)
 	default:
-		ml.drawTimestamps(builder, message.Timestamp, baseStyle)
-		ml.drawAuthor(builder, message, baseStyle)
+		ml.drawHeader(builder, message, baseStyle, false)
 	}
 	ml.drawReactions(builder, message.Reactions, baseStyle)
 }
@@ -367,7 +506,26 @@ func (ml *messagesList) drawTimestamps(builder *tview.LineBuilder, ts discord.Ti
 	builder.Write(ml.formatTimestamp(ts)+" ", dimStyle)
 }
 
+// drawHeader writes the inline "timestamp author " prefix. It draws nothing
+// when the author box is enabled, since authorGutter renders both instead.
+// gateTimestamp reports whether the timestamp honours cfg.Timestamps.Enabled.
+func (ml *messagesList) drawHeader(builder *tview.LineBuilder, message discord.Message, baseStyle tcell.Style, gateTimestamp bool) {
+	if ml.cfg.Theme.MessagesList.AuthorBox.Enabled {
+		return
+	}
+
+	if !gateTimestamp || ml.cfg.Timestamps.Enabled {
+		ml.drawTimestamps(builder, message.Timestamp, baseStyle)
+	}
+	ml.drawAuthor(builder, message, baseStyle)
+}
+
 func (ml *messagesList) drawAuthor(builder *tview.LineBuilder, message discord.Message, baseStyle tcell.Style) {
+	name, style := ml.authorNameStyle(message, baseStyle)
+	builder.Write(name+" ", style)
+}
+
+func (ml *messagesList) authorNameStyle(message discord.Message, baseStyle tcell.Style) (string, tcell.Style) {
 	name := message.Author.DisplayOrUsername()
 	foreground := tcell.ColorDefault
 
@@ -385,8 +543,7 @@ func (ml *messagesList) drawAuthor(builder *tview.LineBuilder, message discord.M
 		}
 	}
 
-	style := baseStyle.Foreground(foreground).Bold(true)
-	builder.Write(name+" ", style)
+	return name, baseStyle.Foreground(foreground).Bold(true)
 }
 
 func (ml *messagesList) memberForMessage(message discord.Message) *discord.Member {
@@ -471,11 +628,7 @@ func (ml *messagesList) drawSnapshotContent(builder *tview.LineBuilder, parent d
 }
 
 func (ml *messagesList) drawDefaultMessage(builder *tview.LineBuilder, message discord.Message, baseStyle tcell.Style) {
-	if ml.cfg.Timestamps.Enabled {
-		ml.drawTimestamps(builder, message.Timestamp, baseStyle)
-	}
-
-	ml.drawAuthor(builder, message, baseStyle)
+	ml.drawHeader(builder, message, baseStyle, true)
 	contentRoot, contentSource := ml.drawContent(builder, message, baseStyle)
 
 	if message.EditedTimestamp.IsValid() {
@@ -565,6 +718,95 @@ func (ml *messagesList) drawEmbeds(builder *tview.LineBuilder, message discord.M
 			builder.AppendLines(embedContentLines)
 		}
 	}
+}
+
+// wrapStyledLineWords wraps at Unicode line-break opportunities, falling back
+// to wrapStyledLine's hard break for a single word wider than the line. Message
+// bodies are prose, so unlike embed fragments they must not break mid-word.
+func wrapStyledLineWords(line tview.Line, width int) []tview.Line {
+	if width <= 0 || len(line) == 0 {
+		return []tview.Line{line}
+	}
+
+	var (
+		lines        []tview.Line
+		current      tview.Line
+		currentWidth int
+		// pending holds the unbreakable run being accumulated: everything since
+		// the last line-break opportunity.
+		pending      tview.Line
+		pendingWidth int
+		// Trailing spaces may overhang the wrap width, as they do in any text
+		// layout, so they are excluded from the fit test.
+		trailWidth int
+	)
+
+	push := func(dst *tview.Line, text string, style tcell.Style) {
+		if n := len(*dst); n > 0 && (*dst)[n-1].Style == style {
+			(*dst)[n-1].Text += text
+			return
+		}
+		*dst = append(*dst, tview.Segment{Text: text, Style: style})
+	}
+
+	commit := func() {
+		if len(pending) == 0 {
+			return
+		}
+
+		if currentWidth > 0 && currentWidth+pendingWidth-trailWidth > width {
+			lines = append(lines, current)
+			current, currentWidth = nil, 0
+		}
+
+		if currentWidth == 0 && pendingWidth-trailWidth > width {
+			// A single word too wide to ever fit: hard-break it and carry the
+			// remainder into the current line.
+			parts := wrapStyledLine(pending, width)
+			lines = append(lines, parts[:len(parts)-1]...)
+			current = parts[len(parts)-1]
+			currentWidth = lineWidth(current)
+		} else {
+			for _, segment := range pending {
+				push(&current, segment.Text, segment.Style)
+			}
+			currentWidth += pendingWidth
+		}
+
+		pending, pendingWidth, trailWidth = nil, 0, 0
+	}
+
+	for _, segment := range line {
+		state := -1
+		rest := segment.Text
+		for len(rest) > 0 {
+			cluster, nextRest, boundaries, nextState := uniseg.StepString(rest, state)
+			state = nextState
+			rest = nextRest
+			if cluster == "" {
+				continue
+			}
+
+			clusterWidth := graphemeClusterWidth(boundaries)
+			push(&pending, cluster, segment.Style)
+			pendingWidth += clusterWidth
+			if strings.TrimSpace(cluster) == "" {
+				trailWidth += clusterWidth
+			} else {
+				trailWidth = 0
+			}
+
+			if boundaries&uniseg.MaskLine != uniseg.LineDontBreak {
+				commit()
+			}
+		}
+	}
+	commit()
+
+	if len(current) > 0 || len(lines) == 0 {
+		lines = append(lines, current)
+	}
+	return lines
 }
 
 func wrapStyledLine(line tview.Line, width int) []tview.Line {
@@ -803,8 +1045,7 @@ func isMarkdownEscapable(c byte) bool {
 
 func (ml *messagesList) drawForwardedMessage(builder *tview.LineBuilder, message discord.Message, baseStyle tcell.Style) {
 	dimStyle := baseStyle.Dim(true)
-	ml.drawTimestamps(builder, message.Timestamp, baseStyle)
-	ml.drawAuthor(builder, message, baseStyle)
+	ml.drawHeader(builder, message, baseStyle, false)
 	builder.Write(ml.cfg.Theme.MessagesList.ForwardedIndicator+" ", dimStyle)
 	ml.drawSnapshotContent(builder, message, message.MessageSnapshots[0].Message, baseStyle)
 	builder.Write(" ("+ml.formatTimestamp(message.MessageSnapshots[0].Message.Timestamp)+") ", dimStyle)
