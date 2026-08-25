@@ -51,6 +51,8 @@ type messagesList struct {
 	renderer *markdown.Renderer
 	// itemByID caches rendered message TextViews.
 	itemByID map[discord.MessageID]*tview.TextView
+	// itemWidth is the list width the cached items were rendered against.
+	itemWidth int
 
 	attachmentsPicker *attachmentspicker.Model
 }
@@ -159,6 +161,13 @@ func (ml *messagesList) clearSelection() {
 func (ml *messagesList) buildItem(index int) list.Item {
 	if index < 0 || index >= len(ml.rows) {
 		return nil
+	}
+
+	// Messages are wrapped and aligned against the list width when they are
+	// rendered, so a resize invalidates every cached item.
+	if _, _, width, _ := ml.InnerRect(); width != ml.itemWidth {
+		ml.itemWidth = width
+		clear(ml.itemByID)
 	}
 
 	row := ml.rows[index]
@@ -806,7 +815,32 @@ func wrapStyledLineWords(line tview.Line, width int) []tview.Line {
 	if len(current) > 0 || len(lines) == 0 {
 		lines = append(lines, current)
 	}
+
+	// A trailing space at a wrap point is invisible but still counts toward the
+	// width, which would make the text view wrap the line again and push a
+	// stray row into the layout.
+	for i, line := range lines {
+		lines[i] = trimTrailingSpace(line)
+	}
 	return lines
+}
+
+func trimTrailingSpace(line tview.Line) tview.Line {
+	for len(line) > 0 {
+		last := len(line) - 1
+		trimmed := strings.TrimRight(line[last].Text, " \t")
+		if trimmed == line[last].Text {
+			break
+		}
+
+		if trimmed == "" {
+			line = line[:last]
+			continue
+		}
+		line[last].Text = trimmed
+		break
+	}
+	return line
 }
 
 func wrapStyledLine(line tview.Line, width int) []tview.Line {

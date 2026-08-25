@@ -72,8 +72,8 @@ func TestWriteMessageAuthorBoxOverflow(t *testing.T) {
 	}
 
 	want := "╭─────╮\n" +
-		"│ kai │ the quick brown fox jumps \n" +
-		"╰─────╯ over the lazy dog and then \n" +
+		"│ kai │ the quick brown fox jumps\n" +
+		"╰─────╯ over the lazy dog and then\n" +
 		"11:02PM keeps on going\n"
 	if got := renderPlain(ml, message); got != want {
 		t.Errorf("boxed overflow:\ngot:\n%s\nwant:\n%s", got, want)
@@ -99,9 +99,10 @@ func TestWrapStyledLineWords(t *testing.T) {
 		want  []string
 	}{
 		{"fits", "hello", 10, []string{"hello"}},
-		{"breaks on space", "hello world", 8, []string{"hello ", "world"}},
+		{"breaks on space", "hello world", 8, []string{"hello", "world"}},
 		{"long word hard-breaks", "supercalifragilistic", 8, []string{"supercal", "ifragili", "stic"}},
-		{"trailing space overhangs", "ab cd", 5, []string{"ab cd"}},
+		{"fits exactly", "ab cd", 5, []string{"ab cd"}},
+		{"trailing space trimmed", "hello world ", 20, []string{"hello world"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			lines := wrapStyledLineWords(tview.Line{tview.NewSegment(tt.text, style)}, tt.width)
@@ -169,4 +170,37 @@ func TestComposeBoxedLines(t *testing.T) {
 			t.Errorf("got:\n%s\nwant:\n%s", got, want)
 		}
 	})
+}
+
+// A resize must drop the cached render, whose wrapping and alignment were
+// computed against the old width. A stale line wider than the list gets
+// re-wrapped by the text view back to column 0, breaking the gutter.
+func TestBuildItemRewrapsOnResize(t *testing.T) {
+	ml := testMessagesList(t, true)
+	message := discord.Message{
+		ID:        1,
+		Author:    discord.User{Username: "kai"},
+		Content:   "the quick brown fox jumps over the lazy dog",
+		Timestamp: fixedTimestamp(t),
+	}
+
+	ml.SetRect(0, 0, 52, 20)
+	ml.setMessages([]discord.Message{message})
+	// Row 0 is the date separator; row 1 is the message.
+	if ml.buildItem(1) == nil {
+		t.Fatal("no message item at row 1")
+	}
+
+	ml.SetRect(0, 0, 30, 20)
+	item, ok := ml.buildItem(1).(*tview.TextView)
+	if !ok {
+		t.Fatal("row 1 is not a message item")
+	}
+
+	_, _, inner, _ := ml.InnerRect()
+	for i, line := range item.Lines() {
+		if got := lineWidth(line); got > inner {
+			t.Errorf("line %d is %d wide, exceeds inner width %d: %q", i, got, inner, plain([]tview.Line{line}))
+		}
+	}
 }
